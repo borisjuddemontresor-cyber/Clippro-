@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ClipPro">
+<title>ClipPro</title>
+<style>
+:root{color-scheme:dark}
+body{font:17px -apple-system,sans-serif;max-width:480px;margin:auto;padding:env(safe-area-inset-top) 16px 40px}
+video,canvas{display:block;width:100%;max-height:35vh;background:#000;margin:8px 0}
+canvas{object-fit:contain}
+fieldset{border:0;padding:0;margin:0}
+button,select,input[type=text]{font:inherit;width:100%;box-sizing:border-box;padding:12px;margin:6px 0;border-radius:10px}
+label{display:block;margin-top:10px}
+input[type=range]{width:100%}
+</style>
+
+<h1>ClipPro</h1>
+<label>Choisir une vidéo <input id="fichier" type="file" accept="video/*"></label>
+<video id="video" playsinline controls preload="auto"></video>
+<canvas id="canvas"></canvas>
+<fieldset id="reglages" disabled>
+  <button id="btnDebut">Début ici</button>
+  <button id="btnFin">Fin ici</button>
+  <label>Format <select id="format">
+    <option value="720x1280">9:16 (TikTok, Reels, Shorts)</option>
+    <option value="720x720">1:1 (LinkedIn)</option>
+    <option value="1280x720">16:9 (YouTube)</option>
+  </select></label>
+  <label>Cadrage <input id="pos" type="range" min="0" max="1" step="0.01" value="0.5"></label>
+  <label>Titre ou marque <input id="titre" type="text" maxlength="60"></label>
+  <button id="btnExport">Créer le clip</button>
+</fieldset>
+<p id="etat" role="status"></p>
+<button id="btnPartager" hidden>Enregistrer / partager le clip</button>
+
+<script>
+const $ = id => document.getElementById(id);
+const video = $('video'), canvas = $('canvas'), g = canvas.getContext('2d');
+let debut = 0, fin = 0, rec, clip, ac, son, annule = false;
+const dire = t => $('etat').textContent = t;
+
+function cadrage(vw, vh, r, pos) {
+  const w = Math.min(vw, vh * r), h = w / r;
+  return [(vw - w) * pos, (vh - h) * pos, w, h];
+}
+console.assert(String(cadrage(1920,1080,1,0.5)) === '420,0,1080,1080', 'cadrage paysage');
+console.assert(String(cadrage(1080,1920,1,0)) === '0,0,1080,1080', 'cadrage portrait');
+
+function format() { [canvas.width, canvas.height] = $('format').value.split('x').map(Number); }
+$('format').onchange = format;
+format();
+
+function maj() {
+  $('btnDebut').textContent = `Début ici : ${debut.toFixed(1)} s`;
+  $('btnFin').textContent = `Fin ici : ${fin.toFixed(1)} s`;
+}
+$('btnDebut').onclick = () => { debut = video.currentTime; maj(); };
+$('btnFin').onclick = () => { fin = video.currentTime; maj(); };
+
+$('fichier').onchange = e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  URL.revokeObjectURL(video.src);
+  $('reglages').disabled = true;
+  $('btnPartager').hidden = true;
+  video.src = URL.createObjectURL(f);
+};
+video.onloadedmetadata = () => {
+  debut = 0; fin = video.duration; video.currentTime = 0.01;
+  maj(); dire(''); $('reglages').disabled = false;
+};
+video.onerror = () => dire('Vidéo illisible. Essaie un autre fichier.');
+
+(function dessiner() {
+  if (video.videoWidth) {
+    const W = canvas.width, H = canvas.height, t = $('titre').value;
+    g.drawImage(video, ...cadrage(video.videoWidth, video.videoHeight, W / H, +$('pos').value), 0, 0, W, H);
+    if (t) {
+      g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(0, H * .08, W, 80);
+      g.fillStyle = '#fff'; g.font = 'bold 44px -apple-system,sans-serif';
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText(t, W / 2, H * .08 + 40, W - 40);
+    }
+  }
+  if (rec?.state === 'recording' && (video.currentTime >= fin || video.ended)) { rec.stop(); video.pause(); }
+  requestAnimationFrame(dessiner);
+})();
+
+function occupe(oui) {
+  $('reglages').disabled = $('fichier').disabled = oui;
+  video.controls = !oui;
+}
+function annuler() {
+  if (rec?.state === 'recording') { annule = true; rec.stop(); video.pause(); }
+}
+video.onpause = () => { if (video.currentTime < fin && !video.ended) annuler(); };
+document.onvisibilitychange = () => { if (document.hidden) annuler(); };
+
+$('btnExport').onclick = async () => {
+  if (fin - debut < 0.5) return dire('La fin doit être après le début.');
+  if (!window.MediaRecorder || !canvas.captureStream) return dire('Mets iOS à jour pour exporter.');
+  occupe(true); annule = false; $('btnPartager').hidden = true;
+  try {
+    if (!ac) {
+      ac = new AudioContext();
+      son = ac.createMediaStreamDestination();
+      const source = ac.createMediaElementSource(video);
+      source.connect(son); source.connect(ac.destination);
+    }
+    ac.resume();
+    video.currentTime = debut;
+    await video.play();
+    if (video.seeking) await new Promise(r => video.addEventListener('seeked', r, { once: true }));
+    const flux = canvas.captureStream(30);
+    son.stream.getAudioTracks().forEach(p => flux.addTrack(p));
+    const type = ['video/mp4', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t));
+    const morceaux = [];
+    rec = new MediaRecorder(flux, { mimeType: type, videoBitsPerSecond: 6e6 });
+    rec.ondataavailable = e => morceaux.push(e.data);
+    rec.onstop = () => {
+      occupe(false);
+      if (annule) return dire('Export interrompu. Garde l’app à l’écran et recommence.');
+      clip = new File(morceaux, type.includes('mp4') ? 'clip.mp4' : 'clip.webm', { type });
+      $('btnPartager').hidden = false;
+      dire('Clip prêt.');
+    };
+    rec.start();
+    dire('Enregistrement en cours, garde l’app à l’écran…');
+  } catch (e) {
+    video.pause(); occupe(false); dire('Export impossible : ' + e.message);
+  }
+};
+
+$('btnPartager').onclick = async () => {
+  if (navigator.canShare?.({ files: [clip] })) {
+    try { await navigator.share({ files: [clip] }); }
+    catch (e) { if (e.name !== 'AbortError') dire('Partage impossible : ' + e.message); }
+  } else {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(clip); a.download = clip.name; a.click();
+  }
+};
+</script>
+</html>
