@@ -6,6 +6,7 @@ from flask import Flask, request, redirect, send_from_directory, render_template
 app = Flask(__name__)
 OUT = Path("clips").resolve(); OUT.mkdir(exist_ok=True)
 KEY = os.getenv("GROQ_API_KEY")  # facultatif : sous-titres
+COOKIES_FILE = Path("cookies.txt")
 
 def run(*cmd):
     return subprocess.run(cmd, check=True, capture_output=True).stdout
@@ -53,13 +54,33 @@ def captions(d, src, start, dur, hook):
             print("Sous-titres ignorés :", e)
     (d / "subs.ass").write_text("\n".join(rows), encoding="utf-8")
 
+def download_youtube(url, d):
+    base_cmd = [
+        "yt-dlp",
+        "--no-playlist",
+        "--extractor-args", "youtube:player_client=android,web",
+        "-S", "res:1080",
+        "--merge-output-format", "mp4",
+        "-o", str(d / "source.%(ext)s"),
+    ]
+    if COOKIES_FILE.exists():
+        base_cmd.extend(["--cookies", str(COOKIES_FILE)])
+    base_cmd.extend(["--", url])
+    try:
+        run(*base_cmd)
+    except subprocess.CalledProcessError:
+        try:
+            run("python3", "-m", "pip", "install", "-U", "yt-dlp")
+        except Exception:
+            pass
+        run(*base_cmd)
+
 def work(d, url, start, dur, hook):
     status = d / "status.txt"
     try:
         if url:
             status.write_text("Téléchargement…")
-            run("yt-dlp", "--no-playlist", "-S", "res:1080", "--merge-output-format", "mp4",
-                "-o", str(d / "source.%(ext)s"), "--", url)
+            download_youtube(url, d)
         src = str(next(d.glob("source*")))
         status.write_text("Montage…")
         a = secs(start) if start else best_start(src, dur)
