@@ -1,0 +1,6 @@
+{
+  "image": "mcr.microsoft.com/devcontainers/python:3.12",
+  "postCreateCommand": "sudo rm -f /etc/apt/sources.list.d/yarn.list && sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core && pip install flask requests deno 'yt-dlp[default]'",
+  "forwardPorts": [8000],
+  "postAttachCommand": "python app.py"
+}
